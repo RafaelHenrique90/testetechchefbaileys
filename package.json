@@ -1,0 +1,27 @@
+{
+  "name": "testetechchefbaileys",
+  "version": "1.0.0",
+  "description": "Projeto Node.js para integrar o WhatsApp com Baileys",
+  "type": "module",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "node --watch src/index.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/RafaelHenrique90/testetechchefbaileys.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/RafaelHenrique90/testetechchefbaileys/issues"
+  },
+  "homepage": "https://github.com/RafaelHenrique90/testetechchefbaileys#readme",
+  "dependencies": {
+    "@hapi/boom": "^10.0.1",
+    "@whiskeysockets/baileys": "^7.3.0",
+    "qrcode-terminal": "^0.12.0"
+  }
+}
