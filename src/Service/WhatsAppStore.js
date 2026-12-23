@@ -1,5 +1,5 @@
 import { readFile, mkdir, writeFile, rename } from 'node:fs/promises'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { dirname, join, resolve } from 'node:path'
 import { jidNormalizedUser, normalizeMessageContent } from '@whiskeysockets/baileys'
 
@@ -36,13 +36,13 @@ function messageKind(message) {
 }
 
 function publicMessage(item) {
-  const { audioFile, visualFile, ...result } = item
+  const { audioFile, visualFile, stickerHash, ...result } = item
   return result
 }
 
 export class WhatsAppStore {
   #file
-  #data = { accountId: null, aliases: {}, contacts: {}, chats: {}, messages: {} }
+  #data = { accountId: null, aliases: {}, contacts: {}, chats: {}, messages: {}, favoriteStickers: {} }
   #pending = Promise.resolve()
 
   constructor(file = resolve('data/whatsapp.json')) {
@@ -57,7 +57,8 @@ export class WhatsAppStore {
         aliases: saved.aliases ?? {},
         contacts: saved.contacts ?? {},
         chats: saved.chats ?? {},
-        messages: saved.messages ?? {}
+        messages: saved.messages ?? {},
+        favoriteStickers: saved.favoriteStickers ?? {}
       }
     } catch (error) {
       if (error.code !== 'ENOENT') throw error
@@ -122,7 +123,7 @@ export class WhatsAppStore {
     if (!jid) return Promise.resolve()
     const accountId = jidNormalizedUser(jid)
     if (this.#data.accountId && this.#data.accountId !== accountId) {
-      this.#data = { accountId, aliases: {}, contacts: {}, chats: {}, messages: {} }
+      this.#data = { accountId, aliases: {}, contacts: {}, chats: {}, messages: {}, favoriteStickers: {} }
     } else {
       this.#data.accountId = accountId
     }
@@ -189,9 +190,8 @@ export class WhatsAppStore {
       const jid = normalizeContactJid(`${phone}@s.whatsapp.net`)
       if (!jid || typeof name !== 'string' || !name.trim()) continue
       const canonical = this.#resolve(jid)
-      if (!this.#data.contacts[canonical] && !this.#data.chats[canonical] &&
-        !this.#data.messages[canonical]) continue
-      matched++
+      if (this.#data.contacts[canonical] || this.#data.chats[canonical] ||
+        this.#data.messages[canonical]) matched++
       const contact = this.#data.contacts[canonical] ?? { id: canonical, phoneNumber: jid }
       if (contact.importedName === name) continue
       contact.importedName = name
@@ -321,6 +321,7 @@ export class WhatsAppStore {
     message.visualFile = file
     message.visualAvailable = true
     message.visualMimeType = mimeType
+    if (kind === 'sticker') message.stickerHash = createHash('sha256').update(data).digest('hex')
     await this.#save()
     return publicMessage(message)
   }
@@ -337,5 +338,88 @@ export class WhatsAppStore {
       if (error.code === 'ENOENT') return null
       throw error
     }
+  }
+
+  async listStickers() {
+    const unique = new Map()
+    let changed = false
+    for (const messages of Object.values(this.#data.messages)) {
+      for (const message of messages) {
+        if (message.kind !== 'sticker' || !message.visualAvailable) continue
+        const visual = await this.readVisual(message.jid, message.id, message.fromMe, 'sticker')
+        if (!visual) continue
+        if (!message.stickerHash) {
+          message.stickerHash = createHash('sha256').update(visual.data).digest('hex')
+          changed = true
+        }
+        const previous = unique.get(message.stickerHash)
+        if (!previous || previous.timestamp < message.timestamp) {
+          unique.set(message.stickerHash, { id: message.stickerHash, timestamp: message.timestamp, favorite: false })
+        }
+      }
+    }
+    for (const favorite of Object.values(this.#data.favoriteStickers)) {
+      const previous = unique.get(favorite.hash)
+      unique.set(favorite.hash, {
+        id: favorite.hash,
+        timestamp: previous?.timestamp > favorite.timestamp ? previous.timestamp : favorite.timestamp,
+        favorite: true
+      })
+    }
+    if (changed) await this.#save()
+    return [...unique.values()].sort((a, b) => Number(b.favorite) - Number(a.favorite) ||
+      b.timestamp.localeCompare(a.timestamp))
+  }
+
+  async saveFavoriteSticker(key, data) {
+    if (!/^[0-9a-f]{64}$/.test(key) || !Buffer.isBuffer(data) || !data.length) return null
+    const hash = createHash('sha256').update(data).digest('hex')
+    const file = this.#data.favoriteStickers[key]?.file ?? randomUUID()
+    const path = join(dirname(this.#file), 'media', file)
+    await mkdir(dirname(path), { recursive: true })
+    await writeFile(`${path}.tmp`, data)
+    await rename(`${path}.tmp`, path)
+    this.#data.favoriteStickers[key] = { hash, file, timestamp: new Date().toISOString() }
+    await this.#save()
+    return hash
+  }
+
+  hasFavoriteSticker(key) {
+    return Boolean(this.#data.favoriteStickers[key])
+  }
+
+  async removeFavoriteSticker(key) {
+    if (!this.#data.favoriteStickers[key]) return false
+    delete this.#data.favoriteStickers[key]
+    await this.#save()
+    return true
+  }
+
+  async readSticker(hash) {
+    if (typeof hash !== 'string' || !/^[0-9a-f]{64}$/.test(hash)) return null
+    for (const favorite of Object.values(this.#data.favoriteStickers)) {
+      if (favorite.hash !== hash || !/^[0-9a-f-]{36}$/.test(favorite.file ?? '')) continue
+      try {
+        const data = await readFile(join(dirname(this.#file), 'media', favorite.file))
+        if (createHash('sha256').update(data).digest('hex') === hash) {
+          return { data, mimeType: 'image/webp' }
+        }
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error
+      }
+    }
+    if (Object.values(this.#data.messages).some((messages) => messages.some((message) =>
+      message.kind === 'sticker' && message.visualAvailable && !message.stickerHash))) {
+      await this.listStickers()
+    }
+    for (const messages of Object.values(this.#data.messages)) {
+      for (const message of messages) {
+        if (message.kind === 'sticker' && message.visualAvailable && message.stickerHash === hash) {
+          const visual = await this.readVisual(message.jid, message.id, message.fromMe, 'sticker')
+          if (visual && createHash('sha256').update(visual.data).digest('hex') === hash) return visual
+        }
+      }
+    }
+    return null
   }
 }

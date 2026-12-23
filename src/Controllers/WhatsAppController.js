@@ -18,6 +18,19 @@ export function createWhatsAppController(whatsAppService) {
     response.json(whatsAppService.isConnected() ? whatsAppService.listConversations() : [])
   })
 
+  router.post('/contacts/sync', async (_request, response) => {
+    if (!whatsAppService.isConnected()) {
+      response.status(503).json({ error: 'WhatsApp não está conectado.' })
+      return
+    }
+    try {
+      response.json(await whatsAppService.syncContacts())
+    } catch (error) {
+      console.error('Falha ao sincronizar contatos:', error)
+      response.status(502).json({ error: 'Não foi possível sincronizar os contatos pelo WhatsApp.' })
+    }
+  })
+
   router.post('/contacts/import', express.text({ type: 'text/vcard', limit: '5mb' }), async (request, response) => {
     if (typeof request.body !== 'string' || !request.body.trim()) {
       response.status(400).json({ error: 'Selecione um arquivo de contatos .vcf.' })
@@ -98,6 +111,86 @@ export function createWhatsAppController(whatsAppService) {
     } catch (error) {
       console.error('Falha ao abrir imagem:', error)
       response.status(500).json({ error: 'Não foi possível abrir a imagem.' })
+    }
+  })
+
+  router.get('/stickers', async (_request, response) => {
+    if (!whatsAppService.isConnected()) {
+      response.status(503).json({ error: 'WhatsApp desconectado.' })
+      return
+    }
+    try {
+      response.set('Cache-Control', 'private, no-store')
+      response.json(await whatsAppService.listStickers())
+    } catch (error) {
+      console.error('Falha ao listar figurinhas:', error)
+      response.status(500).json({ error: 'Não foi possível listar as figurinhas.' })
+    }
+  })
+
+  router.get('/stickers/sync-status', (_request, response) => {
+    response.set('Cache-Control', 'no-store')
+    response.json(whatsAppService.getStickerSyncStatus())
+  })
+
+  router.post('/stickers/sync', async (_request, response) => {
+    if (!whatsAppService.isConnected()) {
+      response.status(503).json({ error: 'WhatsApp desconectado.' })
+      return
+    }
+    try {
+      response.set('Cache-Control', 'no-store')
+      response.json(await whatsAppService.syncStickers())
+    } catch (error) {
+      console.error('Falha ao sincronizar favoritas:', error)
+      response.status(502).json({ error: 'Não foi possível sincronizar as favoritas.' })
+    }
+  })
+
+  router.get('/stickers/:id/image', async (request, response) => {
+    if (!/^[0-9a-f]{64}$/.test(request.params.id)) {
+      response.status(400).json({ error: 'Figurinha inválida.' })
+      return
+    }
+    if (!whatsAppService.isConnected()) {
+      response.status(503).json({ error: 'WhatsApp desconectado.' })
+      return
+    }
+    try {
+      const sticker = await whatsAppService.getSticker(request.params.id)
+      if (!sticker) {
+        response.status(404).json({ error: 'Figurinha indisponível.' })
+        return
+      }
+      response.set('Cache-Control', 'private, no-store')
+      response.set('X-Content-Type-Options', 'nosniff')
+      response.type('image/webp').send(sticker.data)
+    } catch (error) {
+      console.error('Falha ao abrir figurinha:', error)
+      response.status(500).json({ error: 'Não foi possível abrir a figurinha.' })
+    }
+  })
+
+  router.post('/stickers/:id/send', async (request, response) => {
+    const to = normalizeContactJid(request.query.to)
+    if (!to || !/^[0-9a-f]{64}$/.test(request.params.id)) {
+      response.status(400).json({ error: 'Contato ou figurinha inválida.' })
+      return
+    }
+    if (!whatsAppService.isConnected()) {
+      response.status(503).json({ error: 'WhatsApp desconectado.' })
+      return
+    }
+    try {
+      const sent = await whatsAppService.sendSavedSticker(to, request.params.id)
+      if (!sent) {
+        response.status(404).json({ error: 'Figurinha indisponível.' })
+        return
+      }
+      response.status(201).json(sent)
+    } catch (error) {
+      console.error('Falha ao enviar figurinha:', error)
+      response.status(502).json({ error: 'Não foi possível enviar a figurinha.' })
     }
   })
 

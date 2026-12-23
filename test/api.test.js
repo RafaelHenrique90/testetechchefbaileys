@@ -20,6 +20,7 @@ test('a API fornece status, eventos e envio de texto ao Angular', async () => {
       importedVCard = file
       return { found: 1, matched: 1, imported: 1 }
     },
+    syncContacts: async () => ({ before: 1, after: 3 }),
     sendText: async (to, text) => {
       sentMessage = { to, text }
       return { id: 'mensagem-1', to }
@@ -36,7 +37,15 @@ test('a API fornece status, eventos e envio de texto ao Angular', async () => {
     sendVisual: async (to, data, kind) => {
       sentVisual = { to, data, kind }
       return { id: `${kind}-1`, to, message: { id: `${kind}-1`, jid: to, kind, visualAvailable: true } }
-    }
+    },
+    listStickers: async () => [{ id: 'a'.repeat(64), timestamp: '2026-12-23T12:00:00.000Z', favorite: true }],
+    getStickerSyncStatus: () => ({ observed: 1, saved: 1, lastResult: 'saved', lastAt: '2026-12-23T12:00:00.000Z' }),
+    syncStickers: async () => ({ stickers: [{ id: 'a'.repeat(64), favorite: true }], status: { observed: 1, saved: 1, lastResult: 'saved' } }),
+    getSticker: async (id) => id === 'a'.repeat(64)
+      ? { data: Buffer.from('WEBP'), mimeType: 'image/webp' } : null,
+    sendSavedSticker: async (to, id) => id === 'a'.repeat(64)
+      ? { id: 'saved-1', to, message: { id: 'saved-1', jid: to, kind: 'sticker', visualAvailable: true } }
+      : null
   }
 
   const server = createApp(whatsapp).listen(0, '127.0.0.1')
@@ -93,6 +102,10 @@ test('a API fornece status, eventos e envio de texto ao Angular', async () => {
     assert.deepEqual(await importResponse.json(), { found: 1, matched: 1, imported: 1 })
     assert.match(importedVCard, /FN:Ana/)
 
+    const syncResponse = await fetch(baseUrl + '/api/whatsapp/contacts/sync', { method: 'POST' })
+    assert.equal(syncResponse.status, 200)
+    assert.deepEqual(await syncResponse.json(), { before: 1, after: 3 })
+
     const historyResponse = await fetch(baseUrl + '/api/whatsapp/conversations/5511999999999%40s.whatsapp.net/messages')
     assert.equal(historyResponse.status, 200)
     assert.equal((await historyResponse.json())[0].text, 'Oi')
@@ -136,6 +149,25 @@ test('a API fornece status, eventos e envio de texto ao Angular', async () => {
       assert.equal(visual.headers.get('content-type'), kind === 'sticker' ? 'image/webp' : 'image/jpeg')
       assert.equal(visual.headers.get('x-content-type-options'), 'nosniff')
     }
+
+    const stickers = await fetch(`${baseUrl}/api/whatsapp/stickers`)
+    assert.equal(stickers.status, 200)
+    assert.equal((await stickers.json()).length, 1)
+    const stickerSync = await fetch(`${baseUrl}/api/whatsapp/stickers/sync-status`)
+    assert.equal(stickerSync.status, 200)
+    assert.equal((await stickerSync.json()).saved, 1)
+    const syncStickers = await fetch(`${baseUrl}/api/whatsapp/stickers/sync`, { method: 'POST' })
+    assert.equal(syncStickers.status, 200)
+    assert.equal((await syncStickers.json()).stickers[0].favorite, true)
+    const stickerImage = await fetch(`${baseUrl}/api/whatsapp/stickers/${'a'.repeat(64)}/image`)
+    assert.equal(stickerImage.status, 200)
+    assert.equal(stickerImage.headers.get('content-type'), 'image/webp')
+    assert.equal(Buffer.from(await stickerImage.arrayBuffer()).toString(), 'WEBP')
+    const savedSticker = await fetch(`${baseUrl}/api/whatsapp/stickers/${'a'.repeat(64)}/send?to=123456789%40lid`, { method: 'POST' })
+    assert.equal(savedSticker.status, 201)
+    assert.equal((await savedSticker.json()).message.kind, 'sticker')
+    const missingSticker = await fetch(`${baseUrl}/api/whatsapp/stickers/${'b'.repeat(64)}/send?to=123456789%40lid`, { method: 'POST' })
+    assert.equal(missingSticker.status, 404)
 
     const stream = await fetch(baseUrl + '/api/whatsapp/events', { signal: controller.signal })
     assert.equal(stream.headers.get('content-type'), 'text/event-stream; charset=utf-8')

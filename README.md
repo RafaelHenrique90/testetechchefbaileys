@@ -1,5 +1,11 @@
 # Projeto Node.js com Baileys
 
+## Galeria de figurinhas
+
+`GET /api/whatsapp/stickers` lista figurinhas únicas já baixadas das conversas sincronizadas e novas favoritas captadas da conta. `GET /api/whatsapp/stickers/:id/image` entrega o WebP. `POST /api/whatsapp/stickers/:id/send?to=:jid` envia a figurinha escolhida. A API conserva o arquivo original, inclusive animações WebP.
+
+Na versão 7.3.0, o Baileys decodifica `StickerAction`, mas não publica um evento para essa ação. `StickerSyncLogger.js` observa o processamento interno da ação, sem depender do nome do índice, e baixa a figurinha quando ela é marcada favorita. `POST /api/whatsapp/stickers/sync` pede novos dados da coleção `regular_low` e lê um snapshot sem alterar a versão salva da sessão. A leitura tenta baixar até 100 favoritas antigas; arquivos expirados ou figurinhas Lottie podem ficar indisponíveis. `GET /api/whatsapp/stickers/sync-status` informa quantas ações foram observadas e quantos arquivos foram baixados nesta execução da API.
+
 API local para conectar uma conta de WhatsApp com Baileys e integrá-la a uma aplicação Angular.
 
 ## Estrutura
@@ -44,7 +50,8 @@ Para validar as rotas com uma conexão simulada, use `npm test`. Esse teste não
 | --- | --- | --- |
 | GET | `/api/whatsapp/status` | Retorna `status` e `qrDataUrl` (imagem para `<img [src]="...">`). |
 | GET | `/api/whatsapp/conversations` | Lista contatos e conversas sincronizados. |
-| POST | `/api/whatsapp/contacts/import` | Recebe um arquivo `.vcf` como `text/vcard` (até 5 MB) e aplica os nomes aos números que já aparecem nesta conta. |
+| POST | `/api/whatsapp/contacts/sync` | Pede ao Baileys a sincronização da coleção de contatos e retorna a quantidade de itens visíveis antes e depois. |
+| POST | `/api/whatsapp/contacts/import` | Recebe um arquivo `.vcf` como `text/vcard` (até 5 MB) e adiciona todos os contatos válidos, inclusive sem conversa. |
 | GET | `/api/whatsapp/conversations/:jid/messages` | Retorna as mensagens da conversa selecionada. |
 | GET | `/api/whatsapp/conversations/:jid/messages/:id/audio?fromMe=0` | Retorna o áudio recebido. Para áudio enviado, use `fromMe=1`. |
 | GET | `/api/whatsapp/conversations/:jid/messages/:id/visual?fromMe=0&kind=image` | Retorna imagem ou figurinha (`kind=sticker`) para mostrar direto na conversa. Para mídia enviada, use `fromMe=1`. |
@@ -58,6 +65,6 @@ O Angular pode chamar `http://127.0.0.1:3000/api/whatsapp/...` durante o desenvo
 
 O Baileys entrega contatos, conversas e mensagens históricas aos poucos após a conexão. O histórico inicial pode ser parcial e não é reenviado automaticamente em toda reconexão; mensagens novas são armazenadas localmente. Áudios, imagens e figurinhas recebidos são baixados para reprodução ou exibição no Angular. Mídias antigas que o WhatsApp já não fornece podem ficar indisponíveis. Esta versão não baixa vídeos nem documentos.
 
-O nome salvo na agenda do celular só aparece automaticamente quando o Baileys o inclui nos eventos de contato. Quando ele envia apenas o número ou nome de perfil, exporte seus contatos do celular ou Google Contatos em formato `.vcf` e use **Importar nomes da agenda (.vcf)** no Angular. A importação associa os nomes aos telefones já sincronizados nesta conta, guarda os nomes em `data/` e não altera a agenda do WhatsApp. Telefones sem DDD/código do país ou sem correspondência na lista atual não são alterados.
+O nome salvo na agenda do celular só aparece automaticamente quando o Baileys o inclui nos eventos de contato. Use **Sincronizar contatos** para pedir uma nova sincronização da coleção de contatos. Se a sessão já avançou e o WhatsApp não reenviar os contatos antigos, exporte a agenda do celular ou Google Contatos em `.vcf` e use **Importar todos da agenda (.vcf)**. A importação inclui números sem conversa e guarda os nomes em `data/`; não altera a agenda do WhatsApp. Números sem DDD/código do país podem não ser reconhecidos. Contatos importados que não usam WhatsApp podem aparecer, mas o envio para eles não funcionará.
 
 O botão **Gravar áudio** do Angular usa o microfone do navegador; em acesso remoto, o navegador exige HTTPS. Em `localhost`, funciona no contexto seguro local. A dependência `ffmpeg-static` traz o conversor de áudio, e `sharp` prepara as imagens e figurinhas; nenhuma instalação separada é necessária.

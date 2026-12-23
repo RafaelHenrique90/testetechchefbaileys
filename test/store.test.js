@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -38,12 +38,16 @@ test('sincroniza contatos e mensagens, une telefone e LID e conserva o históric
     assert.deepEqual(await restored.importContactNames([
       { phone: '5511999999999', name: 'Ana da agenda' },
       { phone: '5511888888888', name: 'Contato sem conversa' }
-    ]), { matched: 1, imported: 1 })
+    ]), { matched: 1, imported: 2 })
     assert.equal(restored.listConversations()[0].name, 'Ana da agenda')
+    assert.equal(restored.listConversations().length, 2)
+    assert.equal(restored.listConversations().find((item) => item.phone === '5511888888888').name, 'Contato sem conversa')
+    assert.deepEqual(restored.listMessages('5511888888888@s.whatsapp.net'), [])
     await restored.flush()
     const withNames = new WhatsAppStore(file)
     await withNames.load()
     assert.equal(withNames.listConversations()[0].name, 'Ana da agenda')
+    assert.equal(withNames.listConversations().length, 2)
 
     restored.upsertMessages([{
       key: { id: 'audio-1', remoteJid: '5511999999999@s.whatsapp.net', fromMe: false },
@@ -72,10 +76,36 @@ test('sincroniza contatos e mensagens, une telefone e LID e conserva o históric
     assert.equal((await restored.saveVisual('123456789@lid', 'image-1', false, 'image', image, 'image/jpeg')).visualAvailable, true)
     assert.equal((await restored.saveVisual('123456789@lid', 'sticker-1', true, 'sticker', sticker, 'image/webp')).visualAvailable, true)
     await restored.flush()
+    const legacy = JSON.parse(await readFile(file, 'utf8'))
+    delete legacy.messages['123456789@lid'].find((item) => item.id === 'sticker-1').stickerHash
+    await writeFile(file, JSON.stringify(legacy))
     const withVisuals = new WhatsAppStore(file)
     await withVisuals.load()
     assert.deepEqual((await withVisuals.readVisual('5511999999999@s.whatsapp.net', 'image-1', false, 'image')).data, image)
     assert.deepEqual((await withVisuals.readVisual('123456789@lid', 'sticker-1', true, 'sticker')).data, sticker)
+    const gallery = await withVisuals.listStickers()
+    assert.equal(gallery.length, 1)
+    assert.deepEqual((await withVisuals.readSticker(gallery[0].id)).data, sticker)
+    withVisuals.upsertMessages([{
+      key: { id: 'sticker-2', remoteJid: '123456789@lid', fromMe: false },
+      message: { stickerMessage: { mimetype: 'image/webp' } }, messageTimestamp: 1766491204
+    }])
+    await withVisuals.saveVisual('123456789@lid', 'sticker-2', false, 'sticker', sticker, 'image/webp')
+    assert.equal((await withVisuals.listStickers()).length, 1)
+    assert.equal(await withVisuals.readSticker('x'.repeat(64)), null)
+    const favoriteKey = 'a'.repeat(64)
+    await withVisuals.saveFavoriteSticker(favoriteKey, sticker)
+    assert.equal((await withVisuals.listStickers())[0].favorite, true)
+    assert.deepEqual((await withVisuals.readSticker(gallery[0].id)).data, sticker)
+    const favoriteOnly = Buffer.from('outra-figurinha')
+    const favoriteHash = await withVisuals.saveFavoriteSticker('b'.repeat(64), favoriteOnly)
+    assert.equal((await withVisuals.listStickers()).length, 2)
+    assert.deepEqual((await withVisuals.readSticker(favoriteHash)).data, favoriteOnly)
+    const favoritesRestored = new WhatsAppStore(file)
+    await favoritesRestored.load()
+    assert.deepEqual((await favoritesRestored.readSticker(favoriteHash)).data, favoriteOnly)
+    assert.equal(await withVisuals.removeFavoriteSticker('b'.repeat(64)), true)
+    assert.equal((await withVisuals.listStickers()).length, 1)
     assert.equal(withVisuals.listMessages('123456789@lid').find((item) => item.id === 'image-1').visualFile, undefined)
     assert.equal(await withVisuals.readVisual('123456789@lid', 'image-1', true, 'image'), null)
 
