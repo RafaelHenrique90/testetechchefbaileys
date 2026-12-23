@@ -7,13 +7,35 @@ test('a API fornece status, eventos e envio de texto ao Angular', async () => {
   const events = new EventEmitter()
   let connected = false
   let sentMessage
+  let sentAudio
+  let sentVisual
+  let importedVCard
   const whatsapp = {
     events,
     getStatus: () => ({ status: 'awaiting_qr', qr: 'qr-de-teste' }),
     isConnected: () => connected,
+    listConversations: () => [{ id: '5511999999999@s.whatsapp.net', name: 'Ana', phone: '5511999999999', lastMessage: null, updatedAt: null }],
+    listMessages: () => [{ id: 'recebida-1', jid: '5511999999999@s.whatsapp.net', fromMe: false, text: 'Oi', kind: 'text', timestamp: '2026-12-23T12:00:00.000Z' }],
+    importContactNames: async (file) => {
+      importedVCard = file
+      return { found: 1, matched: 1, imported: 1 }
+    },
     sendText: async (to, text) => {
       sentMessage = { to, text }
       return { id: 'mensagem-1', to }
+    },
+    sendAudio: async (to, audio) => {
+      sentAudio = { to, audio }
+      return { id: 'audio-1', to, message: { id: 'audio-1', jid: to, kind: 'audio', audioAvailable: true } }
+    },
+    getAudio: async () => ({ data: Buffer.from('OggS'), mimeType: 'audio/ogg' }),
+    getVisual: async (_jid, _id, _fromMe, kind) => ({
+      data: Buffer.from(kind === 'sticker' ? 'WEBP' : 'JPEG'),
+      mimeType: kind === 'sticker' ? 'image/webp' : 'image/jpeg'
+    }),
+    sendVisual: async (to, data, kind) => {
+      sentVisual = { to, data, kind }
+      return { id: `${kind}-1`, to, message: { id: `${kind}-1`, jid: to, kind, visualAvailable: true } }
     }
   }
 
@@ -59,10 +81,61 @@ test('a API fornece status, eventos e envio de texto ao Angular', async () => {
     assert.equal(disconnectedResponse.status, 503)
 
     connected = true
+    const contactsResponse = await fetch(baseUrl + '/api/whatsapp/conversations')
+    assert.equal(contactsResponse.status, 200)
+    assert.equal((await contactsResponse.json())[0].name, 'Ana')
+
+    const importResponse = await fetch(baseUrl + '/api/whatsapp/contacts/import', {
+      method: 'POST', headers: { 'Content-Type': 'text/vcard' },
+      body: 'BEGIN:VCARD\nFN:Ana\nTEL:+5511999999999\nEND:VCARD'
+    })
+    assert.equal(importResponse.status, 200)
+    assert.deepEqual(await importResponse.json(), { found: 1, matched: 1, imported: 1 })
+    assert.match(importedVCard, /FN:Ana/)
+
+    const historyResponse = await fetch(baseUrl + '/api/whatsapp/conversations/5511999999999%40s.whatsapp.net/messages')
+    assert.equal(historyResponse.status, 200)
+    assert.equal((await historyResponse.json())[0].text, 'Oi')
+
     const sentResponse = await fetch(baseUrl + '/api/whatsapp/messages', messageRequest)
     assert.equal(sentResponse.status, 201)
     assert.deepEqual(await sentResponse.json(), { id: 'mensagem-1', to: '5511999999999' })
     assert.deepEqual(sentMessage, { to: '5511999999999', text: 'Olá' })
+
+    const jidResponse = await fetch(baseUrl + '/api/whatsapp/messages', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ to: '123456789@lid', text: 'Oi' })
+    })
+    assert.equal(jidResponse.status, 201)
+    assert.equal(sentMessage.to, '123456789@lid')
+
+    const audioResponse = await fetch(baseUrl + '/api/whatsapp/messages/audio?to=123456789%40lid', {
+      method: 'POST',
+      headers: { 'Content-Type': 'audio/webm;codecs=opus' },
+      body: Buffer.from('audio-gravado')
+    })
+    assert.equal(audioResponse.status, 201)
+    assert.equal((await audioResponse.json()).id, 'audio-1')
+    assert.equal(sentAudio.to, '123456789@lid')
+    assert.equal(sentAudio.audio.toString(), 'audio-gravado')
+
+    const playback = await fetch(baseUrl + '/api/whatsapp/conversations/123456789%40lid/messages/audio-1/audio?fromMe=0')
+    assert.equal(playback.status, 200)
+    assert.match(playback.headers.get('content-type'), /audio\/ogg/)
+    assert.equal(Buffer.from(await playback.arrayBuffer()).toString(), 'OggS')
+
+    for (const kind of ['image', 'sticker']) {
+      const upload = await fetch(`${baseUrl}/api/whatsapp/messages/${kind}?to=123456789%40lid`, {
+        method: 'POST', headers: { 'Content-Type': 'image/png' }, body: Buffer.from('PNG')
+      })
+      assert.equal(upload.status, 201)
+      assert.equal((await upload.json()).message.kind, kind)
+      assert.deepEqual(sentVisual, { to: '123456789@lid', data: Buffer.from('PNG'), kind })
+      const visual = await fetch(`${baseUrl}/api/whatsapp/conversations/123456789%40lid/messages/${kind}-1/visual?fromMe=0&kind=${kind}`)
+      assert.equal(visual.status, 200)
+      assert.equal(visual.headers.get('content-type'), kind === 'sticker' ? 'image/webp' : 'image/jpeg')
+      assert.equal(visual.headers.get('x-content-type-options'), 'nosniff')
+    }
 
     const stream = await fetch(baseUrl + '/api/whatsapp/events', { signal: controller.signal })
     assert.equal(stream.headers.get('content-type'), 'text/event-stream; charset=utf-8')

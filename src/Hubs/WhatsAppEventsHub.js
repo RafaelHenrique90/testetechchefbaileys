@@ -8,6 +8,7 @@ export function createWhatsAppEventsHub(whatsAppService) {
 
   whatsAppService.events.on('status', (status) => broadcast('status', status))
   whatsAppService.events.on('message', (message) => broadcast('message', message))
+  whatsAppService.events.on('sync', (sync) => broadcast('sync', sync))
 
   return (_request, response) => {
     response.set({
